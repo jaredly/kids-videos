@@ -74,8 +74,10 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         private ImageView ivVideoThumbnail;
         private TextView tvVideoName;
         private TextView tvVideoDuration;
-        private Runnable pendingDurationTask;
-        private boolean isRecycled = false;
+        // Absolute path of the video currently shown, or null once recycled. Paths are compared
+        // rather than Files because the content:// File subclasses can be equal by name alone.
+        // Volatile: also read from the background duration task.
+        private volatile String boundPath;
 
         public VideoViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -92,7 +94,7 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         }
 
         public void bind(File videoFile) {
-            isRecycled = false;
+            boundPath = videoFile.getAbsolutePath();
 
             // Set video name immediately
             String fileName = videoFile.getName();
@@ -109,10 +111,7 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         }
 
         private void loadVideoDurationAsync(File videoFile) {
-            // Cancel any previous duration loading task
-            if (pendingDurationTask != null) {
-                mainHandler.removeCallbacks(pendingDurationTask);
-            }
+            String path = videoFile.getAbsolutePath();
 
             // Check if we have cached metadata first
             String cachedDuration = ThumbnailCache.getInstance(itemView.getContext())
@@ -124,8 +123,8 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
             }
 
             // Create background task for duration calculation
-            pendingDurationTask = () -> {
-                if (isRecycled) return;
+            executorService.execute(() -> {
+                if (!path.equals(boundPath)) return;
 
                 String duration = getVideoDuration(videoFile);
 
@@ -135,16 +134,16 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
 
                 // Update UI on main thread
                 mainHandler.post(() -> {
-                    if (!isRecycled) {
+                    if (path.equals(boundPath)) {
                         tvVideoDuration.setText("Duration: " + duration);
                     }
                 });
-            };
-
-            executorService.execute(pendingDurationTask);
+            });
         }
 
         private void loadVideoThumbnail(File videoFile, ImageView imageView) {
+            String path = videoFile.getAbsolutePath();
+
             // Set default placeholder
             imageView.setImageResource(android.R.drawable.ic_media_play);
 
@@ -153,7 +152,7 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
                 itemView.getContext(),
                 videoFile,
                 thumbnail -> {
-                    if (thumbnail != null && !isRecycled) {
+                    if (thumbnail != null && path.equals(boundPath)) {
                         imageView.setImageBitmap(thumbnail);
                     }
                 }
@@ -191,11 +190,7 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         }
 
         public void cancelPendingOperations() {
-            isRecycled = true;
-            if (pendingDurationTask != null) {
-                mainHandler.removeCallbacks(pendingDurationTask);
-                pendingDurationTask = null;
-            }
+            boundPath = null;
         }
     }
 }
