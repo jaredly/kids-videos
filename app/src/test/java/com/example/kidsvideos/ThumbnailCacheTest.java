@@ -52,7 +52,7 @@ public class ThumbnailCacheTest {
     @After
     public void tearDown() throws Exception {
         release.countDown();
-        cache.shutdown();
+        cache.cancelPrecaching();
         resetInstance();
     }
 

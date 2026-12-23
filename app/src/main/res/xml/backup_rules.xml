@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 6-11. Folder URI grants don't survive a restore, so don't back up the folder list. -->
+<full-backup-content>
+	<exclude domain="sharedpref" path="KidsVideosPrefs.xml" />
+</full-backup-content>

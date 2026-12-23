@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+. Folder URI grants don't survive a restore, so don't back up the folder list. -->
+<data-extraction-rules>
+	<cloud-backup>
+		<exclude domain="sharedpref" path="KidsVideosPrefs.xml" />
+	</cloud-backup>
+	<device-transfer>
+		<exclude domain="sharedpref" path="KidsVideosPrefs.xml" />
+	</device-transfer>
+</data-extraction-rules>

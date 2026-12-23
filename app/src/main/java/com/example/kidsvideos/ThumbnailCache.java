@@ -397,22 +397,4 @@ public class ThumbnailCache {
             }
         });
     }
-
-    public void shutdown() {
-        cancelPrecaching();
-        executor.shutdown();
-        precacheExecutor.shutdown();
-        try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
-                executor.shutdownNow();
-            }
-            if (!precacheExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                precacheExecutor.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            executor.shutdownNow();
-            precacheExecutor.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
-    }
 }
