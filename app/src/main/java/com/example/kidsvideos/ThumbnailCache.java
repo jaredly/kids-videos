@@ -15,6 +15,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ConcurrentHashMap;
@@ -144,11 +145,14 @@ public class ThumbnailCache {
 
         Log.d(TAG, "Starting metadata precaching for " + videoFiles.size() + " videos");
 
+        // Snapshot on the calling thread: the caller may sort or clear its list while we iterate
+        final List<java.io.File> filesToProcess = new ArrayList<>(videoFiles);
+
         currentPrecacheTask = precacheExecutor.submit(() -> {
-            int total = videoFiles.size();
+            int total = filesToProcess.size();
             int processed = 0;
 
-            for (java.io.File videoFile : videoFiles) {
+            for (java.io.File videoFile : filesToProcess) {
                 // Check if task was cancelled
                 if (Thread.currentThread().isInterrupted()) {
                     Log.d(TAG, "Precaching cancelled");
