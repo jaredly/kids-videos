@@ -1,7 +1,5 @@
 package com.example.kidsvideos;
 
-import android.media.MediaPlayer;
-import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -9,20 +7,13 @@ import android.view.View;
 import android.widget.ImageButton;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.widget.VideoView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import java.io.File;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 public class VideoPlayerActivity extends AppCompatActivity {
-
-    // Static map to store video positions across activity instances
-    private static final Map<String, Integer> videoPositions = new HashMap<>();
-    private static final int RESUME_THRESHOLD = 5000; // Only resume if more than 5 seconds in
 
     private VideoView videoView;
     private ImageButton btnPlayPause;
@@ -37,13 +28,15 @@ public class VideoPlayerActivity extends AppCompatActivity {
     private boolean isUserSeeking = false;
     private Runnable updateSeekBarRunnable;
     private Runnable hideControlsRunnable;
-    private String currentVideoPath;
+    private Uri currentVideo;
+    private PlaybackPositions positions;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_video_player);
 
+        positions = new PlaybackPositions(this);
         initViews();
         setupVideoPlayer();
         setupControls();
@@ -61,82 +54,64 @@ public class VideoPlayerActivity extends AppCompatActivity {
     }
 
     private void setupVideoPlayer() {
-        String videoPath = getIntent().getStringExtra("video_path");
-        if (videoPath != null) {
-            currentVideoPath = videoPath;
-            Uri videoUri;
-
-            // Check if it's a content URI or file path
-            if (videoPath.startsWith("content://")) {
-                videoUri = Uri.parse(videoPath);
-            } else {
-                File videoFile = new File(videoPath);
-                if (videoFile.exists()) {
-                    videoUri = Uri.fromFile(videoFile);
-                } else {
-                    return; // File doesn't exist
-                }
-            }
-
-            videoView.setVideoURI(videoUri);
-
-                videoView.setOnPreparedListener(mediaPlayer -> {
-                    int duration = videoView.getDuration();
-                    seekBar.setMax(duration);
-                    tvDuration.setText(formatTime(duration));
-                    tvCurrentTime.setText("00:00");
-
-                    // Restore previous position if available
-                    Integer savedPosition = videoPositions.get(currentVideoPath);
-                    if (savedPosition != null && savedPosition > RESUME_THRESHOLD && savedPosition < duration - 5000) {
-                        videoView.seekTo(savedPosition);
-                        tvCurrentTime.setText(formatTime(savedPosition));
-                        seekBar.setProgress(savedPosition);
-                    }
-
-                    // Auto-play
-                    videoView.start();
-                    isPlaying = true;
-                    btnPlayPause.setImageResource(android.R.drawable.ic_media_pause);
-                    startSeekBarUpdate();
-
-                    // Start auto-hide timer when video begins
-                    startControlsAutoHide();
-                });
-
-                videoView.setOnCompletionListener(mediaPlayer -> {
-                    isPlaying = false;
-                    btnPlayPause.setImageResource(android.R.drawable.ic_media_play);
-                    seekBar.setProgress(0);
-                    tvCurrentTime.setText("00:00");
-                    stopSeekBarUpdate();
-
-                    // Clear saved position when video completes
-                    if (currentVideoPath != null) {
-                        videoPositions.remove(currentVideoPath);
-                    }
-                });
-
-                // Show/hide controls on tap
-                videoView.setOnClickListener(v -> toggleControlsVisibility());
+        currentVideo = getIntent().getData();
+        if (currentVideo == null) {
+            finish();
+            return;
         }
+
+        // Covers missing files as well as formats this device can't play
+        videoView.setOnErrorListener((mediaPlayer, what, extra) -> {
+            Toast.makeText(this, "Sorry, this video can't be played", Toast.LENGTH_LONG).show();
+            finish();
+            return true;
+        });
+
+        videoView.setOnPreparedListener(mediaPlayer -> {
+            int duration = videoView.getDuration();
+            seekBar.setMax(duration);
+            tvDuration.setText(TimeFormat.minutesAndSeconds(duration));
+
+            int startPosition = positions.get(currentVideo, duration);
+            if (startPosition > 0) videoView.seekTo(startPosition);
+            tvCurrentTime.setText(TimeFormat.minutesAndSeconds(startPosition));
+            seekBar.setProgress(startPosition);
+
+            // Auto-play
+            videoView.start();
+            isPlaying = true;
+            btnPlayPause.setImageResource(android.R.drawable.ic_media_pause);
+            startSeekBarUpdate();
+
+            // Start auto-hide timer when video begins
+            startControlsAutoHide();
+        });
+
+        videoView.setOnCompletionListener(mediaPlayer -> {
+            isPlaying = false;
+            btnPlayPause.setImageResource(android.R.drawable.ic_media_play);
+            seekBar.setProgress(0);
+            tvCurrentTime.setText(TimeFormat.minutesAndSeconds(0));
+            stopSeekBarUpdate();
+            positions.clear(currentVideo);
+        });
+
+        // Show/hide controls on tap
+        videoView.setOnClickListener(v -> toggleControlsVisibility());
+
+        videoView.setVideoURI(currentVideo);
     }
 
     private void setupControls() {
         btnPlayPause.setOnClickListener(v -> togglePlayPause());
-        btnClose.setOnClickListener(v -> {
-            Intent intent = new Intent(VideoPlayerActivity.this, MainActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            startActivity(intent);
-            finish();
-        });
+        btnClose.setOnClickListener(v -> finish());
 
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
                     videoView.seekTo(progress);
-                    tvCurrentTime.setText(formatTime(progress));
+                    tvCurrentTime.setText(TimeFormat.minutesAndSeconds(progress));
                     resetControlsAutoHide(); // Reset timer when user scrubs
                 }
             }
@@ -152,7 +127,7 @@ public class VideoPlayerActivity extends AppCompatActivity {
                 isUserSeeking = false;
                 int seekPosition = seekBar.getProgress();
                 videoView.seekTo(seekPosition);
-                tvCurrentTime.setText(formatTime(seekPosition));
+                tvCurrentTime.setText(TimeFormat.minutesAndSeconds(seekPosition));
                 resetControlsAutoHide(); // Reset timer when user finishes seeking
             }
         });
@@ -179,9 +154,9 @@ public class VideoPlayerActivity extends AppCompatActivity {
                 if (!isUserSeeking && videoView.isPlaying()) {
                     int currentPosition = videoView.getCurrentPosition();
                     seekBar.setProgress(currentPosition);
-                    tvCurrentTime.setText(formatTime(currentPosition));
+                    tvCurrentTime.setText(TimeFormat.minutesAndSeconds(currentPosition));
 
-                    // Save position every 5 seconds for crash recovery
+                    // Save every 5 seconds, in case the app is killed
                     if (currentPosition % 5000 < 200) { // Within 200ms of a 5-second mark
                         saveCurrentPosition();
                     }
@@ -240,14 +215,9 @@ public class VideoPlayerActivity extends AppCompatActivity {
     }
 
     private void saveCurrentPosition() {
-        if (currentVideoPath != null && videoView != null) {
-            int currentPosition = videoView.getCurrentPosition();
-            int duration = videoView.getDuration();
-
-            // Don't save if video just started or almost finished
-            if (currentPosition > RESUME_THRESHOLD && currentPosition < duration - 5000) {
-                videoPositions.put(currentVideoPath, currentPosition);
-            }
+        int duration = videoView.getDuration();
+        if (currentVideo != null && duration > 0) { // Not positive until the video is ready
+            positions.save(currentVideo, videoView.getCurrentPosition(), duration);
         }
     }
 
@@ -258,16 +228,10 @@ public class VideoPlayerActivity extends AppCompatActivity {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
 
-    private String formatTime(int milliseconds) {
-        long minutes = TimeUnit.MILLISECONDS.toMinutes(milliseconds);
-        long seconds = TimeUnit.MILLISECONDS.toSeconds(milliseconds) -
-                      TimeUnit.MINUTES.toSeconds(minutes);
-        return String.format("%02d:%02d", minutes, seconds);
-    }
-
     @Override
     protected void onPause() {
         super.onPause();
+        saveCurrentPosition();
         if (videoView.isPlaying()) {
             videoView.pause();
             isPlaying = false;
@@ -275,7 +239,6 @@ public class VideoPlayerActivity extends AppCompatActivity {
         }
         stopSeekBarUpdate();
         cancelControlsAutoHide();
-        saveCurrentPosition(); // Save position when pausing
     }
 
     @Override
@@ -283,9 +246,6 @@ public class VideoPlayerActivity extends AppCompatActivity {
         super.onDestroy();
         stopSeekBarUpdate();
         cancelControlsAutoHide();
-        saveCurrentPosition(); // Save position when closing
-        if (videoView != null) {
-            videoView.stopPlayback();
-        }
+        videoView.stopPlayback();
     }
 }

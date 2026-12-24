@@ -1,193 +1,264 @@
 package com.example.kidsvideos;
 
+import static com.example.kidsvideos.FakeDocumentsProvider.selectFolders;
+import static com.example.kidsvideos.TestSupport.idle;
+import static com.example.kidsvideos.TestSupport.idleUntil;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import android.content.ContentProvider;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.database.Cursor;
-import android.database.MatrixCursor;
 import android.net.Uri;
-import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
 
+import androidx.appcompat.app.AlertDialog;
+import androidx.biometric.BiometricManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ApplicationProvider;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.fakes.RoboMenuItem;
+import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowToast;
 
-import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Map;
-import java.util.Set;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33)
+@Config(sdk = 33, instrumentedPackages = "androidx.biometric",
+        shadows = MainActivityTest.ShadowBiometricStatus.class)
 public class MainActivityTest {
 
-    private static final String AUTHORITY = "com.android.externalstorage.documents";
-    private static final String PREFS_NAME = "KidsVideosPrefs";
-    private static final String PREF_FOLDERS = "selected_folder_uris";
+    /** Lets a test choose what the device reports about authentication. */
+    @Implements(BiometricManager.class)
+    public static class ShadowBiometricStatus {
+        static int status;
 
+        @Implementation
+        protected int canAuthenticate(int authenticators) {
+            return status;
+        }
+    }
+
+    private final CountDownLatch release = new CountDownLatch(1);
     private Context context;
+    private ActivityController<MainActivity> controller;
 
     @Before
     public void setUp() throws Exception {
+        TestSupport.resetLoader();
+        TestSupport.resetViewModelFactory();
+        FakeDocumentsProvider.install();
+        ShadowBiometricStatus.status = BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED;
         context = ApplicationProvider.getApplicationContext();
-        resetThumbnailCache();
-        FakeDocumentsProvider.folders.clear();
-        Robolectric.buildContentProvider(FakeDocumentsProvider.class).create(AUTHORITY);
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        release.countDown();
+        if (controller != null) controller.destroy();
+        TestSupport.resetLoader();
     }
 
     @Test
-    public void recreate_keepsListingVideos() {
-        FakeDocumentsProvider.folders.put("primary:Cartoons", 5);
-        selectFolders("primary:Cartoons");
-
-        ActivityController<MainActivity> controller = launch();
-        assertEquals(5, listedVideoCount(controller.get()));
+    public void scansOffTheMainThread_andKeepsVideosOnRotation() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "1.mp4", "2.mp4"));
+        launch();
+        awaitVideos("2.mp4", "1.mp4");
 
         controller.recreate();
 
-        assertEquals(5, listedVideoCount(controller.get()));
+        awaitVideos("2.mp4", "1.mp4");
+        assertEquals(0, FakeDocumentsProvider.mainThreadQueries.get());
     }
 
     @Test
-    public void inaccessibleFolders_areKeptAndReportedOnce() {
-        Set<String> selected = selectFolders("1234-ABCD:A", "1234-ABCD:B");
+    public void unavailableFolders_areKeptAndReportedOnce() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "1.mp4"),
+                FakeDocumentsProvider.treeUri("1234-ABCD:A"),
+                FakeDocumentsProvider.treeUri("1234-ABCD:B"));
+        launch();
+        awaitVideos("1.mp4");
+        assertTrue(subtitle(), subtitle().contains("3 folders selected (2 unavailable)"));
 
-        MainActivity activity = launch().get();
+        controller.recreate();
+        controller.pause().stop();
+        FakeDocumentsProvider.addFolder("primary:A", "1.mp4", "2.mp4"); // Shows when the rescan is done
+        controller.start().resume();
+        awaitVideos("2.mp4", "1.mp4");
 
-        assertEquals(0, listedVideoCount(activity));
-        assertEquals(selected, savedFolders());
         assertEquals(1, ShadowToast.shownToastCount());
         assertEquals("2 folders are currently unavailable", ShadowToast.getTextOfLatestToast());
-        assertTrue(subtitle(activity).endsWith("2 folders selected (2 unavailable)"));
+        assertEquals(3, new VideoRepository(context).getFolders().size());
     }
 
     @Test
-    public void inaccessibleFolder_doesNotHideAccessibleOne() {
-        FakeDocumentsProvider.folders.put("primary:Cartoons", 3);
-        Set<String> selected = selectFolders("primary:Cartoons", "1234-ABCD:A");
+    public void newVideosAppearOnReturn() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "1.mp4"));
+        launch();
+        awaitVideos("1.mp4");
 
-        MainActivity activity = launch().get();
+        controller.pause().stop();
+        FakeDocumentsProvider.addFolder("primary:A", "1.mp4", "2.mp4");
+        controller.start().resume();
 
-        assertEquals(3, listedVideoCount(activity));
-        assertEquals(selected, savedFolders());
-        assertEquals("1 folder is currently unavailable", ShadowToast.getTextOfLatestToast());
-        assertTrue(subtitle(activity).contains("2 folders selected (1 unavailable)"));
+        awaitVideos("2.mp4", "1.mp4");
     }
 
-    private static ActivityController<MainActivity> launch() {
-        return Robolectric.buildActivity(MainActivity.class).setup();
+    @Test
+    public void sortingDuringOptimizing_finishesIt() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "1.mp4", "2.mp4"));
+        blockLoader();
+        launch();
+        awaitVideos("2.mp4", "1.mp4");
+        assertTrue(subtitle(), subtitle().endsWith("• Optimizing 0/2"));
+
+        library().setNewestFirst(false);
+        awaitVideos("1.mp4", "2.mp4");
+        release.countDown();
+
+        idleUntil("optimizing to finish", () -> !subtitle().contains("Optimizing"));
+        assertTrue(subtitle(), subtitle().endsWith("1 folder selected"));
     }
 
-    private static int listedVideoCount(MainActivity activity) {
-        RecyclerView list = activity.findViewById(R.id.recycler_videos);
-        return list.getAdapter().getItemCount();
+    @Test
+    public void clearingCacheDuringOptimizing_removesTheMessage() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "1.mp4", "2.mp4"));
+        blockLoader();
+        launch();
+        awaitVideos("2.mp4", "1.mp4");
+        assertTrue(subtitle(), subtitle().contains("Optimizing"));
+
+        library().clearCache();
+
+        assertTrue(subtitle(), subtitle().endsWith("1 folder selected"));
     }
 
-    private static String subtitle(MainActivity activity) {
-        return activity.getSupportActionBar().getSubtitle().toString();
+    @Test
+    public void removeFolder_removesOnlyThatOne() throws Exception {
+        Uri a = FakeDocumentsProvider.addFolder("primary:A", "a.mp4");
+        Uri b = FakeDocumentsProvider.addFolder("primary:B", "b.mp4");
+        selectFolders(context, a, b);
+        launch();
+        idleUntil("videos", () -> videos().size() == 2);
+
+        chooseAndConfirm(R.id.action_remove_folder);
+        AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertEquals("A", picker.getListView().getItemAtPosition(0));
+        Shadows.shadowOf(picker.getListView()).performItemClick(0);
+
+        awaitVideos("b.mp4");
+        assertEquals(Collections.singletonList(b), new VideoRepository(context).getFolders());
     }
 
-    /** Saves the folders as selected by the user, with a persisted read grant for each. */
-    private Set<String> selectFolders(String... documentIds) {
-        Set<String> uris = new HashSet<>();
-        for (String documentId : documentIds) {
-            Uri uri = DocumentsContract.buildTreeDocumentUri(AUTHORITY, documentId);
-            context.getContentResolver()
-                .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            uris.add(uri.toString());
-        }
-        prefs().edit().putStringSet(PREF_FOLDERS, new HashSet<>(uris)).commit();
-        return uris;
-    }
-
-    private Set<String> savedFolders() {
-        return prefs().getStringSet(PREF_FOLDERS, Collections.emptySet());
-    }
-
-    private SharedPreferences prefs() {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    }
-
-    /** The singleton outlives a test, but its Context and executors must not. */
-    private static void resetThumbnailCache() throws Exception {
-        Field instance = ThumbnailCache.class.getDeclaredField("instance");
-        instance.setAccessible(true);
-        instance.set(null, null);
-    }
-
-    /** Serves the folders in {@link #folders}; any other folder looks like it is on a removed card. */
-    public static class FakeDocumentsProvider extends ContentProvider {
-
-        /** Folder document id to number of videos in it. */
-        static final Map<String, Integer> folders = new HashMap<>();
-
-        @Override
-        public boolean onCreate() {
-            return true;
-        }
-
-        @Override
-        public Cursor query(Uri uri, String[] projection, String selection,
-                            String[] selectionArgs, String sortOrder) {
-            MatrixCursor cursor = new MatrixCursor(projection);
-            Integer videoCount = folders.get(DocumentsContract.getTreeDocumentId(uri));
-            if (videoCount == null) {
-                return cursor;
+    @Test
+    public void folderActions_areRefusedWhenAuthenticationIsUnavailable() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "a.mp4"));
+        launch();
+        awaitVideos("a.mp4");
+        int[] refusals = {
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED,
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED,
+            BiometricManager.BIOMETRIC_STATUS_UNKNOWN
+        };
+        for (int status : refusals) {
+            ShadowBiometricStatus.status = status;
+            for (int action : new int[] {R.id.action_add_folder, R.id.action_remove_folder,
+                    R.id.action_clear_folders}) {
+                android.app.Dialog confirmation = chooseAndConfirm(action);
+                assertEquals("no further dialog", confirmation, ShadowDialog.getLatestDialog());
+                assertNull("no folder picker",
+                        Shadows.shadowOf(controller.get()).getNextStartedActivity());
             }
-            String documentId = DocumentsContract.getDocumentId(uri);
-            if ("children".equals(uri.getLastPathSegment())) {
-                for (int i = 0; i < videoCount; i++) {
-                    addDocument(cursor, documentId + "/" + i + ".mp4");
+        }
+    }
+
+    @Test
+    public void addFolder_opensPickerOnDeviceWithoutLock() throws Exception {
+        launch();
+        chooseAndConfirm(R.id.action_add_folder);
+        Intent started = Shadows.shadowOf(controller.get()).getNextStartedActivity();
+        assertNotNull(started);
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, started.getAction());
+    }
+
+    @Test
+    public void tappingAVideo_playsIt() throws Exception {
+        selectFolders(context, FakeDocumentsProvider.addFolder("primary:A", "a.mp4"));
+        launch();
+        awaitVideos("a.mp4");
+        RecyclerView grid = grid();
+        grid.measure(0, 0);
+        grid.layout(0, 0, 400, 800);
+        grid.getChildAt(0).performClick();
+
+        Intent started = Shadows.shadowOf(controller.get()).getNextStartedActivity();
+        assertEquals(VideoPlayerActivity.class.getName(), started.getComponent().getClassName());
+        assertTrue(started.getDataString(), started.getDataString().endsWith("a.mp4"));
+    }
+
+    private void launch() {
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+    }
+
+    /** Holds up all loading of thumbnails and durations until released. */
+    private void blockLoader() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            TestSupport.executorOf(MediaMetadataLoader.getInstance(context)).execute(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
-            } else {
-                addDocument(cursor, documentId);
-            }
-            return cursor;
+            });
         }
+    }
 
-        private static void addDocument(MatrixCursor cursor, String documentId) {
-            boolean isVideo = documentId.endsWith(".mp4");
-            MatrixCursor.RowBuilder row = cursor.newRow();
-            row.add(Document.COLUMN_DOCUMENT_ID, documentId);
-            row.add(Document.COLUMN_DISPLAY_NAME, documentId.substring(documentId.lastIndexOf('/') + 1));
-            row.add(Document.COLUMN_MIME_TYPE, isVideo ? "video/mp4" : Document.MIME_TYPE_DIR);
-            row.add(Document.COLUMN_LAST_MODIFIED, 1000L);
-        }
+    private android.app.Dialog chooseAndConfirm(int menuItem) {
+        controller.get().onOptionsItemSelected(new RoboMenuItem(menuItem));
+        AlertDialog confirmation = (AlertDialog) ShadowDialog.getLatestDialog();
+        confirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        idle();
+        return confirmation;
+    }
 
-        @Override
-        public String getType(Uri uri) {
-            return null;
-        }
+    private LibraryViewModel library() {
+        return new androidx.lifecycle.ViewModelProvider(controller.get()).get(LibraryViewModel.class);
+    }
 
-        @Override
-        public Uri insert(Uri uri, ContentValues values) {
-            throw new UnsupportedOperationException();
-        }
+    private RecyclerView grid() {
+        return controller.get().findViewById(R.id.recycler_videos);
+    }
 
-        @Override
-        public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-            throw new UnsupportedOperationException();
+    private List<String> videos() {
+        List<String> names = new ArrayList<>();
+        for (VideoItem video : ((VideoAdapter) grid().getAdapter()).getCurrentList()) {
+            names.add(video.name);
         }
+        return names;
+    }
 
-        @Override
-        public int delete(Uri uri, String selection, String[] selectionArgs) {
-            throw new UnsupportedOperationException();
-        }
+    private void awaitVideos(String... names) throws Exception {
+        idleUntil("videos " + Arrays.toString(names), () -> videos().equals(Arrays.asList(names)));
+    }
+
+    private String subtitle() {
+        CharSequence subtitle = controller.get().getSupportActionBar().getSubtitle();
+        return subtitle != null ? subtitle.toString() : "";
     }
 }
