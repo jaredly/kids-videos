@@ -549,28 +549,26 @@ public class MainActivity extends AppCompatActivity {
         ThumbnailCache.getInstance(this).cancelPrecaching();
         videoFiles.clear();
 
-        // Load videos from all selected folders
+        // Load videos from all selected folders. Unavailable folders stay in the collection,
+        // since they may come back (e.g. a removed SD card).
+        int unavailableCount = 0;
         for (String uriString : selectedFolderUris) {
-            try {
-                Uri uri = Uri.parse(uriString);
-                // Check if we still have permission to access this URI
-                if (hasUriPermission(uri)) {
-                    loadVideosFromUri(uri, false); // Don't update UI for each folder
-                } else {
-                    // Permission lost, remove this URI from collection
-                    selectedFolderUris.remove(uriString);
-                    saveSelectedFolderUris();
-                    Toast.makeText(this, "Lost access to a folder, removed from collection", Toast.LENGTH_SHORT).show();
-                }
-            } catch (Exception e) {
-                // Invalid URI, remove it from collection
-                selectedFolderUris.remove(uriString);
-                saveSelectedFolderUris();
+            Uri uri = Uri.parse(uriString);
+            if (hasUriPermission(uri)) {
+                loadVideosFromUri(uri, false); // Don't update UI for each folder
+            } else {
+                unavailableCount++;
             }
+        }
+        if (unavailableCount > 0) {
+            String message = unavailableCount == 1
+                ? "1 folder is currently unavailable"
+                : unavailableCount + " folders are currently unavailable";
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         }
 
         sortVideoFiles();
-        updateToolbarWithFolderCount();
+        updateToolbarWithFolderCount(unavailableCount);
         updateVideoListUI();
 
         // Start metadata precaching in background
@@ -657,7 +655,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void updateToolbarWithFolderCount() {
+    private void updateToolbarWithFolderCount(int unavailableCount) {
         int folderCount = selectedFolderUris.size();
         String subtitle;
         if (folderCount == 0) {
@@ -666,6 +664,10 @@ public class MainActivity extends AppCompatActivity {
             subtitle = "📁 1 folder selected";
         } else {
             subtitle = "📁 " + folderCount + " folders selected";
+        }
+        if (unavailableCount > 0) {
+            // Don't use " • " here: it separates the precaching progress text
+            subtitle += " (" + unavailableCount + " unavailable)";
         }
         updateToolbarSubtitle(subtitle);
     }
@@ -768,8 +770,7 @@ public class MainActivity extends AppCompatActivity {
         if (videoAdapter != null) {
             videoAdapter.cleanup();
         }
-        // Cancel any ongoing precaching and clean up thumbnail cache resources
+        // Cancel any ongoing precaching. The cache itself is process-wide and must outlive this activity.
         ThumbnailCache.getInstance(this).cancelPrecaching();
-        ThumbnailCache.getInstance(this).shutdown();
     }
 }
