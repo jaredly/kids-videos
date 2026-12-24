@@ -1,13 +1,9 @@
 package com.example.kidsvideos;
 
-import android.Manifest;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -33,7 +29,6 @@ import java.util.concurrent.Executor;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.HashSet;
@@ -59,22 +54,6 @@ public class MainActivity extends AppCompatActivity {
     private String currentSortOrder;
     private Set<String> selectedFolderUris;
     private boolean isAuthenticatingForClear = false;
-
-    private ActivityResultLauncher<String[]> requestPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-                boolean allGranted = true;
-                for (Boolean granted : result.values()) {
-                    if (!granted) {
-                        allGranted = false;
-                        break;
-                    }
-                }
-                if (allGranted) {
-                    openFolderPicker();
-                } else {
-                    Toast.makeText(this, getString(R.string.permission_required), Toast.LENGTH_LONG).show();
-                }
-            });
 
     private ActivityResultLauncher<Intent> folderPickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -105,8 +84,7 @@ public class MainActivity extends AppCompatActivity {
         setupRecyclerView();
         setupBiometricAuthentication();
 
-        // Load previously selected folder or default folder
-        loadSavedFolderOrDefault();
+        loadVideosFromAllFolders();
     }
 
     private void initViews() {
@@ -381,19 +359,7 @@ public class MainActivity extends AppCompatActivity {
             .show();
     }
 
-    private boolean hasStoragePermission() {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void requestStoragePermission() {
-        requestPermissionLauncher.launch(new String[]{
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.READ_MEDIA_VIDEO
-        });
-    }
-
-        private void openFolderPicker() {
+    private void openFolderPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -412,30 +378,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         folderPickerLauncher.launch(intent);
-    }
-
-    private void loadSavedFolderOrDefault() {
-        if (!selectedFolderUris.isEmpty()) {
-            // Load videos from all selected folders
-            loadVideosFromAllFolders();
-        } else {
-            // Fall back to common video folders only if we have storage permissions
-            if (hasStoragePermission()) {
-                loadCommonVideoFolders();
-            } else {
-                // No saved folders and no storage permissions - show empty state
-                videoFiles.clear();
-                updateToolbarSubtitle("No folders selected");
-                updateEmptyState();
-            }
-        }
-    }
-
-    private void loadDefaultFolder() {
-        if (hasStoragePermission()) {
-            // Load from common video folders as fallback
-            loadCommonVideoFolders();
-        }
     }
 
     private Set<String> loadSelectedFolderUris() {
@@ -497,53 +439,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void loadCommonVideoFolders() {
-        // Try common video folders as fallback
-        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
-        File dcimDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
-
-        // Check Downloads folder first
-        if (downloadsDir.exists() && downloadsDir.canRead()) {
-            loadVideosFromFolder(downloadsDir);
-        } else if (moviesDir.exists() && moviesDir.canRead()) {
-            loadVideosFromFolder(moviesDir);
-        } else if (dcimDir.exists() && dcimDir.canRead()) {
-            loadVideosFromFolder(dcimDir);
-        } else {
-            // Fallback to external storage root
-            File externalStorage = Environment.getExternalStorageDirectory();
-            if (externalStorage.exists() && externalStorage.canRead()) {
-                loadVideosFromFolder(externalStorage);
-            }
-        }
-    }
-
-
-
-    private void loadVideosFromFolder(File folder) {
-        // Cancel any ongoing precaching before loading new videos
-        ThumbnailCache.getInstance(this).cancelPrecaching();
-        videoFiles.clear();
-
-        if (folder != null && folder.exists() && folder.canRead()) {
-            File[] files = folder.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (isVideoFile(file)) {
-                        videoFiles.add(file);
-                    }
-                }
-            }
-        }
-
-        sortVideoFiles();
-        updateUI(folder);
-
-        // Start metadata precaching in background
-        startMetadataPrecaching();
-    }
-
     private void loadVideosFromAllFolders() {
         // Cancel any ongoing precaching before loading new videos
         ThumbnailCache.getInstance(this).cancelPrecaching();
@@ -555,7 +450,7 @@ public class MainActivity extends AppCompatActivity {
         for (String uriString : selectedFolderUris) {
             Uri uri = Uri.parse(uriString);
             if (hasUriPermission(uri)) {
-                loadVideosFromUri(uri, false); // Don't update UI for each folder
+                loadVideosFromUri(uri);
             } else {
                 unavailableCount++;
             }
@@ -575,7 +470,7 @@ public class MainActivity extends AppCompatActivity {
         startMetadataPrecaching();
     }
 
-    private void loadVideosFromUri(Uri uri, boolean updateUI) {
+    private void loadVideosFromUri(Uri uri) {
         try {
             DocumentFile documentFile = DocumentFile.fromTreeUri(this, uri);
             if (documentFile != null && documentFile.exists()) {
@@ -610,43 +505,6 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Toast.makeText(this, "Error accessing folder: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
-
-        if (updateUI) {
-            sortVideoFiles();
-            updateUIForUri(uri);
-        }
-    }
-
-    private void updateUIForUri(Uri uri) {
-        if (uri != null) {
-            String path = uri.getLastPathSegment();
-            if (path != null) {
-                String folderName = extractFolderName(path);
-                updateToolbarSubtitle(folderName);
-            }
-        }
-
-        if (videoFiles.isEmpty()) {
-            tvNoVideos.setVisibility(TextView.VISIBLE);
-            recyclerVideos.setVisibility(RecyclerView.GONE);
-        } else {
-            tvNoVideos.setVisibility(TextView.GONE);
-            recyclerVideos.setVisibility(RecyclerView.VISIBLE);
-        }
-
-        videoAdapter.notifyDataSetChanged();
-    }
-
-    private String extractFolderName(String path) {
-        if (path.contains("primary:")) {
-            String cleanPath = path.replace("primary:", "");
-            if (cleanPath.startsWith("/")) {
-                cleanPath = cleanPath.substring(1);
-            }
-            String[] parts = cleanPath.split("/");
-            return parts.length > 0 ? parts[parts.length - 1] : "Storage";
-        }
-        return path;
     }
 
     private void updateToolbarSubtitle(String subtitle) {
@@ -689,33 +547,12 @@ public class MainActivity extends AppCompatActivity {
         videoAdapter.notifyDataSetChanged();
     }
 
-        private boolean isVideoFile(File file) {
-        if (!file.isFile()) return false;
-        return isVideoFile(file.getName());
-    }
-
     private boolean isVideoFile(String fileName) {
         if (fileName == null) return false;
         String name = fileName.toLowerCase();
         return name.endsWith(".mp4") || name.endsWith(".avi") || name.endsWith(".mkv") ||
                name.endsWith(".mov") || name.endsWith(".wmv") || name.endsWith(".flv") ||
                name.endsWith(".webm") || name.endsWith(".m4v") || name.endsWith(".3gp");
-    }
-
-    private void updateUI(File folder) {
-        if (folder != null) {
-            updateToolbarSubtitle(folder.getName());
-        }
-
-        if (videoFiles.isEmpty()) {
-            tvNoVideos.setVisibility(TextView.VISIBLE);
-            recyclerVideos.setVisibility(RecyclerView.GONE);
-        } else {
-            tvNoVideos.setVisibility(TextView.GONE);
-            recyclerVideos.setVisibility(RecyclerView.VISIBLE);
-        }
-
-        videoAdapter.notifyDataSetChanged();
     }
 
     private void playVideo(File videoFile) {
