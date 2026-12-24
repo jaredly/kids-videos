@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 6-11. Folder URI grants don't survive a restore, so don't back up the folder list. -->
+<!-- Android 6-11. Folder URI grants don't survive a restore, so don't back up what's keyed by them. -->
 <full-backup-content>
 	<exclude domain="sharedpref" path="KidsVideosPrefs.xml" />
+	<exclude domain="sharedpref" path="PlaybackPositions.xml" />
 </full-backup-content>

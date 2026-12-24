@@ -38,10 +38,14 @@ print_status "Checking prerequisites..."
 # Check Java
 if command -v java >/dev/null 2>&1; then
     JAVA_VERSION=$(java -version 2>&1 | head -n1 | awk -F '"' '{print $2}')
-    print_success "Java found: $JAVA_VERSION"
+    if [ "${JAVA_VERSION%%.*}" -lt 17 ] 2>/dev/null; then
+        print_warning "Java $JAVA_VERSION found, but the build needs JDK 17: brew install openjdk@17"
+    else
+        print_success "Java found: $JAVA_VERSION"
+    fi
 else
-    print_error "Java not found! Please install Java JDK 8 or higher."
-    print_error "You can install it via Homebrew: brew install openjdk@11"
+    print_error "Java not found! Please install JDK 17."
+    print_error "You can install it via Homebrew: brew install openjdk@17"
     exit 1
 fi
 

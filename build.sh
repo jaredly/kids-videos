@@ -63,7 +63,7 @@ fi
 
 # Set Java 17 for Android Gradle Plugin 8.x
 if command -v /usr/libexec/java_home >/dev/null 2>&1; then
-    export JAVA_HOME=$(/usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home -v 11 2>/dev/null || /usr/libexec/java_home)
+    export JAVA_HOME=$(/usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home)
     print_status "Using Java: $(java -version 2>&1 | head -n1)"
 fi
 
